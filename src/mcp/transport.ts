@@ -5,7 +5,7 @@ import { UnsupportedProtocolVersionError } from '@modelcontextprotocol/server';
 import { authenticateClient, challenge, type ClientIdentity } from '../auth/middleware.js';
 import { GatewayError, type JsonSchemaObject, type SecretStore, type StorageAdapter } from '../types/index.js';
 import { validateArguments } from '../validation/schema.js';
-import { capabilities, type Elicitation, type InvocationContext, type McpGateway, serverInfo } from './gateway.js';
+import { capabilities, type Elicitation, instructions, type InvocationContext, type McpGateway, serverInfo } from './gateway.js';
 
 export const supportedProtocolVersions = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
 const latest = supportedProtocolVersions[0];
@@ -356,11 +356,11 @@ export class McpTransport {
           ...elicitationSupport(params.capabilities) });
         headers.set('Mcp-Session-Id', key);
         await this.onConnect(identity.profile.id);
-        return Response.json(resultBody(id, { protocolVersion: version, capabilities, serverInfo }, modern), { headers });
+        return Response.json(resultBody(id, { protocolVersion: version, capabilities, serverInfo, instructions }, modern), { headers });
       }
       if (method === 'server/discover') {
         await this.onConnect(identity.profile.id);
-        return Response.json(resultBody(id, { supportedVersions: [latest], capabilities }, modern, method), { headers });
+        return Response.json(resultBody(id, { supportedVersions: [latest], capabilities, instructions }, modern, method), { headers });
       }
       if (method === 'subscriptions/listen') {
         if (params.notifications !== undefined && !isObject(params.notifications)) throw new GatewayError('INVALID_INPUT', 'Expected a notification filter');

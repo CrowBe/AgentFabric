@@ -18,13 +18,22 @@ export const capabilities = {
   extensions: { [eventsExtension]: { listChanged: true }, [SKILLS_EXTENSION_ID]: { directoryRead: true } },
 };
 
+const skillGuidance = 'Before planning or changing a web UI, HTML, CSS, or browser JavaScript, find and read relevant web and frontend skills. Use fabric_search with kind "skill" and a short keyword such as "frontend", then use fabric_call with kind "skill" and the skill name or ID to read it.';
+
+export const instructions = [
+  'AgentFabric pools tools, prompts, resources, and reusable skills for this profile.',
+  'Use tools listed by tools/list directly. Use fabric_search to find other capabilities, fabric_inspect to check their schema and availability, and fabric_call to invoke them. Use fabric_propose_capability to request operator review of a missing capability.',
+  skillGuidance,
+  'MCP skills clients can list skills with skills/list and read their content with resources/read. Use prompts/list and prompts/get for prompts, and resources/list and resources/templates/list to find resources.',
+].join('\n\n');
+
 const string = { type: 'string', minLength: 1 };
 const object = { type: 'object', additionalProperties: true };
 const schema = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, required });
 const kinds = ['tool', 'prompt', 'resource', 'skill'];
 const builtins = [
   {
-    name: 'fabric_search', description: 'Search capabilities available to this profile.',
+    name: 'fabric_search', description: `Search this profile for tools, prompts, resources, and skills by name or keyword. ${skillGuidance}`,
     inputSchema: schema({ query: string, kind: { enum: kinds }, sourceId: string, limit: { type: 'integer', minimum: 1, maximum: 100 } }),
   },
   {
@@ -32,7 +41,7 @@ const builtins = [
     inputSchema: schema({ capability: string, kind: { enum: kinds } }, ['capability']),
   },
   {
-    name: 'fabric_call', description: 'Call a capability by its exposed name or ID.',
+    name: 'fabric_call', description: 'Call a capability by its exposed name or ID. Set kind to "skill" to read the instructions for a skill found with fabric_search.',
     inputSchema: schema({ capability: string, kind: { enum: kinds }, arguments: object }, ['capability']),
   },
   {
@@ -80,6 +89,19 @@ function callResult(result: unknown) {
 function publicCapability(cap: T.EffectiveCapability) {
   const { overlay: _overlay, ...visible } = cap;
   return visible;
+}
+
+function skillIndex(visible: T.EffectiveCapability[]) {
+  const names = [];
+  let remaining = 768;
+  for (const cap of visible) {
+    if (cap.kind !== 'skill' || cap.exposure !== 'direct' || !cap.available || !/^[a-z\d][a-z\d_.-]{0,127}$/i.test(cap.exposedName)) continue;
+    const name = `\`${cap.exposedName}\``;
+    if (name.length > remaining) break;
+    names.push(name);
+    remaining -= name.length + 2;
+  }
+  return names.length ? ` Direct skills include ${names.join(', ')}.` : '';
 }
 
 export class McpGateway {
@@ -132,7 +154,9 @@ export class McpGateway {
     const redact = <T>(value: T) => this.secrets.redactValue(value);
     switch (method) {
       case 'tools/list':
-        return redact({ tools: [...builtins, ...direct.filter(cap => cap.kind === 'tool').map(cap => ({
+        return redact({ tools: [...builtins.map(tool => tool.name === 'fabric_search'
+          ? { ...tool, description: tool.description + skillIndex(direct) } : tool),
+        ...direct.filter(cap => cap.kind === 'tool').map(cap => ({
           name: cap.exposedName, description: cap.description, inputSchema: cap.inputSchema ?? emptySchema,
         }))] });
       case 'tools/call': {

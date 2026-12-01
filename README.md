@@ -23,7 +23,7 @@ The banner prints everything you need:
  Operator token afop_…
 ```
 
-Open the Web UI, paste the operator token, and add a source from **Sources & Pool**. For development run `npm run dev:server` and `npm run dev:web` (Vite proxies to the gateway on port 7432).
+Open the Web UI, paste the operator token, and add a source from **Sources & Pool**. The startup banner shows the token in an interactive terminal. For a background service, use the configured token or the `operator-token` file. For development run `npm run dev:server` and `npm run dev:web` (Vite proxies to the gateway on port 7432).
 
 State lives outside the repository in `$AGENTFABRIC_HOME` (default `~/.agentfabric`): the local Turso database `state.db`, DuckDB traces `traces.duckdb`, the encrypted vault `secrets.enc` (keyed by `master.key`, or by `AGENTFABRIC_MASTER_KEY` when set), and the generated `operator-token` file (mode `0600`). Registries, credentials, profiles, and telemetry never belong in git.
 
@@ -51,6 +51,7 @@ Sources come in seven kinds: `mcp_stdio`, `mcp_http`, `cli_wrapper`, `composite`
 
 - Every profile always gets four built-in meta-tools: `fabric_search`, `fabric_inspect`, `fabric_call`, and `fabric_propose_capability`.
 - `tools/list` shows built-ins plus up to `directToolBudget` pooled tools (default `24`). Overflow tools become `searchable` and are reached through `fabric_search` and `fabric_call`.
+- Both `initialize` and `server/discover` return instructions on finding tools and loading task-relevant skills. For clients that surface only tools, the `fabric_search` description carries the skill guidance and a short list of available direct skill names for the active profile. Use `fabric_search` with `kind: "skill"` and read a match with `fabric_call` using the same kind.
 - Policy precedence is `deny > require_approval > allow`. Approval-gated calls wait for an operator decision.
 
 Upstream OAuth 2.0/2.1: for an `mcp_http` source that needs OAuth, register `<publicUrl>/auth/oauth/callback` as the redirect URI. The gateway discovers metadata automatically or accepts manual endpoints, uses dynamic client registration or a pre-registered client, refreshes tokens, and supports disconnect.
