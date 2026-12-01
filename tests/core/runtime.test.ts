@@ -221,13 +221,16 @@ describe('protocol and OAuth', () => {
     expect(modern.result).toMatchObject({ resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: {
       events: { deliveryModes: ['poll', 'push', 'webhook'] }, extensions: { 'io.modelcontextprotocol/events': { listChanged: true } },
     } });
+    for (const term of ['fabric_search', 'fabric_inspect', 'fabric_call', 'skills/list', 'resources/read', 'web UI']) {
+      expect(modern.result.instructions).toContain(term);
+    }
     const wrong = await request(runtime, token, 'ping', {}, { headers: { 'MCP-Protocol-Version': '2000-01-01' } });
     expect(wrong.status).toBe(400);
     expect((await wrong.json()).error).toMatchObject({ code: -32022, message: 'UnsupportedProtocolVersionError',
       data: { supported: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'], requested: '2000-01-01' } });
     for (const version of ['2025-11-25', '2025-03-26']) {
       const init = await request(runtime, token, 'initialize', { protocolVersion: version, clientInfo: { name: 'legacy' } });
-      expect((await init.json()).result.protocolVersion).toBe(version);
+      expect((await init.json()).result).toMatchObject({ protocolVersion: version, instructions: modern.result.instructions });
       const sessionId = init.headers.get('Mcp-Session-Id')!;
       const headers = { Authorization: 'Bearer ' + token, 'Mcp-Session-Id': sessionId };
       const notifications = await runtime.handleMcpRequest(new Request(publicUrl + '/mcp', {
@@ -256,6 +259,7 @@ describe('protocol and OAuth', () => {
     });
     try {
       await sdk.connect(transport);
+      expect(sdk.getInstructions()).toContain('Before planning or changing a web UI');
       expect(await sdk.listTools()).toMatchObject({ tools: expect.arrayContaining([expect.objectContaining({ name: 'fabric_search' })]) });
       expect(await sdk.getPrompt({ name: 'skill:planning' })).toMatchObject({ messages: [{ content: { text: content } }] });
       expect(await sdk.readResource({ uri: 'skill://planning' })).toMatchObject({ contents: [{ text: content }] });

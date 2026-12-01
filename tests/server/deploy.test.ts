@@ -117,7 +117,8 @@ describe('node deploy adapter', () => {
 
     const banner = formatBanner(server);
     expect(banner).toContain(`${server.url}/mcp`);
-    expect(banner).toContain(server.operatorToken);
+    expect(banner).not.toContain(server.operatorToken);
+    expect(formatBanner(server, true)).toContain(server.operatorToken);
     expect(banner).toContain('local');
   });
 

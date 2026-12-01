@@ -193,7 +193,7 @@ export async function startNodeServer(
   };
 }
 
-export function formatBanner(server: RunningNodeServer): string {
+export function formatBanner(server: RunningNodeServer, showOperatorToken = false): string {
   const rule = '─'.repeat(64);
   return [
     rule,
@@ -203,10 +203,11 @@ export function formatBanner(server: RunningNodeServer): string {
     ` MCP URL        ${server.mcpUrl}`,
     ...(server.ingress ? [` Event ingress  ${server.ingress.publicUrl} -> ${server.ingress.url} (only POST /events/ingress/*)`] : []),
     ` Web UI         ${server.url}/`,
-    ` Operator token ${server.operatorToken}`,
+    ...(showOperatorToken ? [` Operator token ${server.operatorToken}`] : []),
     ` Home           ${server.runtime.homeDir}`,
     rule,
-    ' Keep the operator token private. Open the Web UI and paste it when asked.',
+    showOperatorToken ? ' Keep the operator token private. Open the Web UI and paste it when asked.'
+      : ' For the Web UI, use the configured operator token or the operator-token file in Home.',
     ' Stop with Ctrl+C.',
     rule,
   ].join('\n');
@@ -215,7 +216,7 @@ export function formatBanner(server: RunningNodeServer): string {
 export async function runNodeServer(options: NodeServerOptions = {}): Promise<void> {
   const log = options.log ?? ((line: string) => console.log(line));
   const server = await startNodeServer(options);
-  log(formatBanner(server));
+  log(formatBanner(server, options.log === undefined && process.stdout.isTTY === true));
   await new Promise<void>((resolve) => {
     let closing = false;
     const shutdown = (signal: NodeJS.Signals): void => {

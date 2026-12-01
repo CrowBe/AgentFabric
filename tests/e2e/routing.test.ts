@@ -193,6 +193,43 @@ it('uses profile exposure to balance direct tools, searchable tools, and hidden 
   expect(await defaultProfile.toolNames()).toEqual([...builtins, 'http_echo', 'stdio_echo', 'stdio_failure']);
 });
 
+it('advertises a bounded profile-scoped skill index to tool-only clients and reads skills through the tool fallback', async () => {
+  const gateway = await startGateway();
+  const mcp = mcpClient(gateway, await clientToken(gateway));
+  const { instructions } = await mcp.result<{ instructions: string }>('server/discover');
+  const skillContent = '# Web guidance\nCheck current browser support.';
+  const description = 'Look up current CSS guidance';
+  const longSlugs = Array.from({ length: 14 }, (_, i) => `overflow-${i.toString().padStart(2, '0')}-${'x'.repeat(48)}`);
+  for (const slug of ['frontend-guide', 'hidden-skill', 'denied-skill', 'disabled-skill', 'searchable-skill', ...longSlugs]) {
+    await addSource(gateway, { id: slug, name: slug, kind: 'skill', config: {
+      kind: 'skill', slug, title: slug, description, content: skillContent, tags: ['frontend'],
+    } });
+  }
+  await api(gateway, '/sources/disabled-skill', 'PATCH', { enabled: false });
+  await api(gateway, '/profiles', 'POST', { id: 'focused', name: 'Focused', rules: [
+    { id: 'hide', sourceId: 'hidden-skill', exposure: 'hidden' },
+    { id: 'deny', sourceId: 'denied-skill', permission: 'deny' },
+    { id: 'search', sourceId: 'searchable-skill', exposure: 'searchable' },
+  ] }, 201);
+  const scoped = mcpClient(gateway, await clientToken(gateway, 'focused'), 'focused');
+  expect((await scoped.result<{ instructions: string }>('server/discover')).instructions).toBe(instructions);
+  const listed = await scoped.result<{ tools: { name: string; description: string }[] }>('tools/list');
+  const hint = listed.tools.find(tool => tool.name === 'fabric_search')!.description;
+  expect(hint).toContain('Before planning or changing a web UI');
+  expect(hint).toContain('`frontend-guide`');
+  expect(hint).toContain(`\`${longSlugs[0]}\``);
+  expect(hint.length).toBeLessThan(1200);
+  for (const omitted of ['hidden-skill', 'denied-skill', 'disabled-skill', 'searchable-skill', longSlugs.at(-1)!, description, skillContent]) {
+    expect(hint).not.toContain(omitted);
+  }
+  const all = await mcp.result<{ tools: { name: string; description: string }[] }>('tools/list');
+  expect(all.tools.find(tool => tool.name === 'fabric_search')!.description).toContain('`hidden-skill`');
+  expect((await scoped.tool('fabric_search', { kind: 'skill', query: 'frontend-guide' })).structuredContent)
+    .toMatchObject({ capabilities: [{ exposedName: 'frontend-guide', available: true }] });
+  expect((await scoped.tool('fabric_call', { kind: 'skill', capability: 'frontend-guide' })).structuredContent)
+    .toMatchObject({ contents: [{ uri: 'skill://frontend-guide', text: skillContent }] });
+});
+
 it('isolates a crashing process, a disconnected listener, and malformed upstream HTTP', async () => {
   const upstream = await httpMcp();
   const gateway = await startGateway();
