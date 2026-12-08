@@ -13,6 +13,11 @@ import { Telemetry } from '../governance/telemetry.js';
 import { Events } from '../mcp/events.js';
 import { McpGateway, serverInfo, type InvocationContext } from '../mcp/gateway.js';
 import { McpTransport } from '../mcp/transport.js';
+import {
+  attachPluginProfileRules, detachPluginProfileRules, ensureTenancy, materializePluginSources,
+  parsePluginManifest, pluginInstallId, profileTenantId, syncPluginInstallAfterSourceDelete,
+  tenantProfileSeed,
+} from '../plugins/index.js';
 import { defaultProfile, MemoryTraceStore } from '../storage/memory.js';
 import { ensureSecretFree, exportConfig, importConfig, overlaySchema, parseConfig, policySchema, profileSchema,
   validateSourceConfig } from '../storage/portability.js';
@@ -94,6 +99,7 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
     const { runtime, eventService, upstreams } = buildRuntime(storage, trace, secrets, handoffs);
     events = eventService;
     manager = upstreams;
+    await ensureTenancy(storage);
     if (!await storage.getProfile('default')) await storage.upsertProfile(defaultProfile());
     await events.initialize();
     const [sources, cachedCapabilities] = await Promise.all([storage.listSources(), storage.listCapabilities()]);
@@ -159,7 +165,9 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
         const discovered = effective.filter(cap => cap.sourceId === source.id);
         return discovered.length === 0 || discovered.some(visibleCapability);
       };
-      await Promise.all(sources.filter(source => source.enabled && source.refreshPolicy.mode === 'on_connect' && reachable(source))
+      const tenantId = profileTenantId(active);
+      await Promise.all(sources.filter(source => (source.tenantId || 'default') === tenantId
+        && source.enabled && source.refreshPolicy.mode === 'on_connect' && reachable(source))
         .map(source => refreshOnConnect(source.id)));
     }
 
@@ -256,8 +264,14 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
       try {
         if (await storage.getSource(id)) throw new GatewayError('CONFLICT', 'Source already exists');
         const interactive = !!validated.authConfig.oauth;
-        const source: T.SourceRecord = { ...validated, createdAt: now(), updatedAt: now(),
-          health: validated.enabled ? (interactive ? 'auth_required' : 'initializing') : 'disabled' };
+        const tenantId = input.tenantId ?? 'default';
+        if (!await storage.getTenant(tenantId)) throw new GatewayError('NOT_FOUND', 'Tenant does not exist');
+        const source: T.SourceRecord = {
+          ...validated, tenantId, createdAt: now(), updatedAt: now(),
+          ...(input.pluginId ? { pluginId: input.pluginId } : {}),
+          ...(input.pluginLocalId ? { pluginLocalId: input.pluginLocalId } : {}),
+          health: validated.enabled ? (interactive ? 'auth_required' : 'initializing') : 'disabled',
+        };
         await storage.upsertSource(source);
         upstreams.schedule(source);
         if (source.enabled && !proposalActivation && !interactive) await upstreams.refreshAll([source]);
@@ -362,6 +376,7 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
           await upstreams.source(id);
           upstreams.unschedule(id);
           await upstreamOAuth.disconnect(id, () => storage.deleteSource(id));
+          await syncPluginInstallAfterSourceDelete(storage, id);
         });
         await emitCatalog(id);
       },
@@ -428,14 +443,19 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
       createProfile: input => editProfiles(async () => {
         const id = input.id ?? randomUUID();
         if (await storage.getProfile(id) || await storage.getProfile(input.name)) throw new GatewayError('CONFLICT', 'Profile ID or name is in use');
+        const tenantId = input.tenantId ?? 'default';
+        if (!await storage.getTenant(tenantId)) throw new GatewayError('NOT_FOUND', 'Tenant does not exist');
         const record = parseConfig(profileSchema, { id, name: input.name, description: input.description ?? '',
-          defaultExposure: input.defaultExposure ?? 'direct', directToolBudget: input.directToolBudget ?? 24,
+          tenantId, defaultExposure: input.defaultExposure ?? 'direct', directToolBudget: input.directToolBudget ?? 24,
           rules: input.rules ?? [], createdAt: now(), updatedAt: now() });
         await storage.upsertProfile(record);
         return record;
       }),
       updateProfile: (id, patch) => editProfiles(async () => {
         const existing = await profile(id);
+        if (patch.tenantId && patch.tenantId !== profileTenantId(existing) && !await storage.getTenant(patch.tenantId)) {
+          throw new GatewayError('NOT_FOUND', 'Tenant does not exist');
+        }
         const record = parseConfig(profileSchema, { ...existing, ...patch, id: existing.id, createdAt: existing.createdAt, updatedAt: now() });
         const match = await storage.getProfile(record.name);
         if (match && match.id !== record.id) throw new GatewayError('CONFLICT', 'Profile name is in use');
@@ -448,6 +468,99 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
         if (record.id === 'default') throw new GatewayError('CONFLICT', 'Cannot delete the default profile');
         await revokeProfileCredentials([record.id]);
         await storage.deleteProfile(record.id);
+      }),
+      listTenants: () => storage.listTenants(),
+      getTenant: id => storage.getTenant(id),
+      createTenant: input => editProfiles(async () => {
+        const id = input.id ?? input.name;
+        if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) {
+          throw new GatewayError('INVALID_INPUT', 'Tenant id must be lowercase letters, digits, _ or -');
+        }
+        if (await storage.getTenant(id) || await storage.getTenant(input.name)) {
+          throw new GatewayError('CONFLICT', 'Tenant ID or name is in use');
+        }
+        if (await storage.getProfile(id)) {
+          throw new GatewayError('CONFLICT', 'A profile already uses this tenant id; rename or delete it first');
+        }
+        const tenant: T.TenantRecord = {
+          id, name: input.name, description: input.description ?? '', createdAt: now(), updatedAt: now(),
+        };
+        await storage.upsertTenant(tenant);
+        await storage.upsertProfile(tenantProfileSeed(tenant));
+        return tenant;
+      }),
+      deleteTenant: id => editProfiles(async () => {
+        if (id === 'default') throw new GatewayError('CONFLICT', 'Cannot delete the default tenant');
+        const tenant = await storage.getTenant(id);
+        if (!tenant) throw new GatewayError('NOT_FOUND', 'Tenant does not exist');
+        const installs = await storage.listPluginInstalls(id);
+        if (installs.length) throw new GatewayError('CONFLICT', 'Uninstall plugins before deleting the tenant');
+        const profiles = (await storage.listProfiles()).filter(item => profileTenantId(item) === id);
+        const sources = (await storage.listSources()).filter(item => (item.tenantId || 'default') === id);
+        if (sources.length) throw new GatewayError('CONFLICT', 'Delete tenant sources before deleting the tenant');
+        await revokeProfileCredentials(profiles.map(item => item.id));
+        for (const item of profiles) await storage.deleteProfile(item.id);
+        await storage.deleteTenant(id);
+      }),
+      listPluginInstalls: tenantId => storage.listPluginInstalls(tenantId),
+      getPluginInstall: id => storage.getPluginInstall(id),
+      installPlugin: input => editProfiles(async () => {
+        const tenant = await storage.getTenant(input.tenantId);
+        if (!tenant) throw new GatewayError('NOT_FOUND', 'Tenant does not exist');
+        const manifest = parsePluginManifest(input.manifest, secrets);
+        const installId = pluginInstallId(tenant.id, manifest.id);
+        const existing = await storage.getPluginInstall(installId);
+        if (existing && !input.replace) throw new GatewayError('CONFLICT', 'Plugin is already installed in this tenant');
+        if (existing) {
+          await detachPluginProfileRules(storage, tenant.id, existing.sourceIds);
+          for (const sourceId of existing.sourceIds) await storage.deleteSource(sourceId);
+          for (const secretName of existing.secretNames) await secrets.delete(secretName).catch(() => {});
+          await storage.deletePluginInstall(installId);
+        }
+        const { sources, secretNames } = materializePluginSources(manifest, tenant.id, {
+          mode, enableExecutables: input.enableExecutables, secrets,
+        });
+        const created: T.SourceRecord[] = [];
+        try {
+          for (const sourceInput of sources) created.push(await saveSource(sourceInput));
+        } catch (error) {
+          for (const source of created) await storage.deleteSource(source.id).catch(() => {});
+          throw error;
+        }
+        const install: T.PluginInstallRecord = {
+          id: installId, tenantId: tenant.id, pluginId: manifest.id, pluginName: manifest.name,
+          version: manifest.version, enabled: true, sourceIds: created.map(source => source.id),
+          secretNames, manifest, createdAt: now(), updatedAt: now(),
+        };
+        await storage.upsertPluginInstall(install);
+        await attachPluginProfileRules(storage, tenant.id, install);
+        await emitCatalog();
+        return install;
+      }),
+      uninstallPlugin: id => editProfiles(async () => {
+        const install = await storage.getPluginInstall(id);
+        if (!install) throw new GatewayError('NOT_FOUND', 'Plugin install does not exist');
+        await detachPluginProfileRules(storage, install.tenantId, install.sourceIds);
+        for (const sourceId of install.sourceIds) await storage.deleteSource(sourceId);
+        for (const secretName of install.secretNames) await secrets.delete(secretName).catch(() => {});
+        await storage.deletePluginInstall(id);
+        await emitCatalog();
+      }),
+      setPluginEnabled: (id, enabled) => editProfiles(async () => {
+        const install = await storage.getPluginInstall(id);
+        if (!install) throw new GatewayError('NOT_FOUND', 'Plugin install does not exist');
+        const updated: T.PluginInstallRecord = { ...install, enabled, updatedAt: now() };
+        await storage.upsertPluginInstall(updated);
+        for (const sourceId of install.sourceIds) {
+          const source = await storage.getSource(sourceId);
+          if (!source) continue;
+          await storage.upsertSource({
+            ...source, enabled, health: enabled ? 'initializing' : 'disabled', updatedAt: now(),
+          });
+          if (enabled) await upstreams.refresh(sourceId).catch(() => {});
+        }
+        await emitCatalog();
+        return updated;
       }),
       listTokens: () => storage.listClientTokens(),
       async createToken(input) {
@@ -533,15 +646,17 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
         return result;
       },
       async getStatus() {
-        const [sources, caps, profiles, pendingApprovals, pendingProposals, tokens, subscriptions] = await Promise.all([
-          storage.listSources(), storage.listCapabilities(), storage.listProfiles(), runtime.listApprovals('pending'),
+        const [sources, caps, profiles, tenants, installs, pendingApprovals, pendingProposals, tokens, subscriptions] = await Promise.all([
+          storage.listSources(), storage.listCapabilities(), storage.listProfiles(), storage.listTenants(),
+          storage.listPluginInstalls(), runtime.listApprovals('pending'),
           storage.listProposals('pending_review'), storage.listClientTokens(), eventService.listSubscriptions(),
         ]);
         return { mode, version: serverInfo.version, publicUrl, homeDir,
           uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
           counts: { sources: sources.length, healthySources: sources.filter(source => source.health === 'healthy').length,
             degradedSources: sources.filter(source => !['healthy', 'disabled'].includes(source.health)).length,
-            capabilities: caps.length, profiles: profiles.length, pendingApprovals: pendingApprovals.length,
+            capabilities: caps.length, profiles: profiles.length, tenants: tenants.length, pluginInstalls: installs.length,
+            pendingApprovals: pendingApprovals.length,
             pendingProposals: pendingProposals.length, activeTokens: tokens.filter(token => !token.revokedAt).length,
             activeEventSubscriptions: subscriptions.length } };
       },

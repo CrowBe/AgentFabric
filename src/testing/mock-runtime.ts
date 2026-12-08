@@ -27,7 +27,10 @@ import {
   type McpEventTypeRecord,
   type NormalizationOverlay,
   type OAuthAuthorizeValidationResult,
+  type CreateTenantInput,
+  type InstallPluginInput,
   type OAuthClientRecord,
+  type PluginInstallRecord,
   type PortableConfigBundle,
   type ProfileRecord,
   type ProposalStatus,
@@ -36,9 +39,13 @@ import {
   type SourceRecord,
   type TelemetryEventRecord,
   type TelemetrySummary,
+  type TenantRecord,
   type UpdateProfileInput,
   type UpdateSourceInput,
 } from '../types/index.js';
+import {
+  materializePluginSources, parsePluginManifest, pluginInstallId, tenantProfileSeed,
+} from '../plugins/index.js';
 
 export interface MockRuntimeOptions {
   mode?: GatewayMode;
@@ -66,6 +73,8 @@ export function createMockRuntime(
   const capabilities = new Map<string, CapabilityRecord>();
   const overlays = new Map<string, NormalizationOverlay>();
   const profiles = new Map<string, ProfileRecord>();
+  const tenants = new Map<string, TenantRecord>();
+  const pluginInstalls = new Map<string, PluginInstallRecord>();
   const policies = new Map<string, SafetyPolicyRule>();
   const approvals = new Map<string, ApprovalRequestRecord>();
   const proposals = new Map<string, CapabilityProposalRecord>();
@@ -106,10 +115,18 @@ export function createMockRuntime(
   let eventCursorSeq = 0;
 
   const defaultCreatedAt = nowIso();
+  tenants.set('default', {
+    id: 'default',
+    name: 'default',
+    description: 'Default operator workspace',
+    createdAt: defaultCreatedAt,
+    updatedAt: defaultCreatedAt,
+  });
   profiles.set('default', {
     id: 'default',
     name: 'default',
     description: 'Default workspace profile',
+    tenantId: 'default',
     defaultExposure: 'direct',
     directToolBudget: 24,
     rules: [],
@@ -610,6 +627,9 @@ export function createMockRuntime(
         config: input.config,
         authConfig: input.authConfig ?? { kind: 'none' },
         refreshPolicy: input.refreshPolicy ?? { mode: 'manual' },
+        tenantId: input.tenantId ?? 'default',
+        ...(input.pluginId ? { pluginId: input.pluginId } : {}),
+        ...(input.pluginLocalId ? { pluginLocalId: input.pluginLocalId } : {}),
         health: input.enabled === false ? 'disabled' : input.authConfig?.oauth ? 'auth_required' : 'healthy',
         lastRefreshedAt: ts,
         createdAt: ts,
@@ -657,6 +677,15 @@ export function createMockRuntime(
           capabilities.delete(capId);
           overlays.delete(capId);
         }
+      }
+      for (const [installId, install] of pluginInstalls.entries()) {
+        if (!install.sourceIds.includes(id)) continue;
+        const sourceIds = install.sourceIds.filter(sourceId => sourceId !== id);
+        if (sourceIds.length === 0) {
+          pluginInstalls.delete(installId);
+          continue;
+        }
+        pluginInstalls.set(installId, { ...install, sourceIds, updatedAt: nowIso() });
       }
     },
 
@@ -860,6 +889,7 @@ export function createMockRuntime(
         id,
         name: input.name,
         description: input.description ?? '',
+        tenantId: input.tenantId ?? 'default',
         defaultExposure: input.defaultExposure ?? 'direct',
         directToolBudget: input.directToolBudget ?? 24,
         rules: input.rules ?? [],
@@ -878,6 +908,7 @@ export function createMockRuntime(
         ...(patch.description !== undefined
           ? { description: patch.description }
           : {}),
+        ...(patch.tenantId !== undefined ? { tenantId: patch.tenantId } : {}),
         ...(patch.defaultExposure !== undefined
           ? { defaultExposure: patch.defaultExposure }
           : {}),
@@ -901,6 +932,102 @@ export function createMockRuntime(
       for (const token of tokens.values()) {
         if (token.profileId === id && !token.revokedAt) token.revokedAt = revokedAt;
       }
+    },
+
+    async listTenants() {
+      return [...tenants.values()];
+    },
+
+    async getTenant(idOrName) {
+      const direct = tenants.get(idOrName);
+      if (direct) return direct;
+      for (const tenant of tenants.values()) {
+        if (tenant.name === idOrName) return tenant;
+      }
+      return null;
+    },
+
+    async createTenant(input: CreateTenantInput) {
+      const id = input.id ?? input.name;
+      if (tenants.has(id)) throw new GatewayError('CONFLICT', 'Tenant ID or name is in use', 409);
+      if (profiles.has(id) || [...profiles.values()].some(profile => profile.name === id)) {
+        throw new GatewayError('CONFLICT', 'A profile already uses this tenant id; rename or delete it first', 409);
+      }
+      const ts = nowIso();
+      const tenant: TenantRecord = {
+        id, name: input.name, description: input.description ?? '', createdAt: ts, updatedAt: ts,
+      };
+      tenants.set(id, tenant);
+      const profile = tenantProfileSeed(tenant);
+      profiles.set(profile.id, profile);
+      return tenant;
+    },
+
+    async deleteTenant(id: string) {
+      if (id === 'default') throw new GatewayError('CONFLICT', 'Cannot delete the default tenant', 409);
+      if (!tenants.has(id)) throw new GatewayError('NOT_FOUND', 'Tenant does not exist', 404);
+      if ([...pluginInstalls.values()].some(install => install.tenantId === id)) {
+        throw new GatewayError('CONFLICT', 'Uninstall plugins before deleting the tenant', 409);
+      }
+      tenants.delete(id);
+      for (const [profileId, profile] of profiles) {
+        if (profile.tenantId === id) profiles.delete(profileId);
+      }
+    },
+
+    async listPluginInstalls(tenantId) {
+      return [...pluginInstalls.values()].filter(install => !tenantId || install.tenantId === tenantId);
+    },
+
+    async getPluginInstall(id) {
+      return pluginInstalls.get(id) ?? null;
+    },
+
+    async installPlugin(input: InstallPluginInput) {
+      const tenant = tenants.get(input.tenantId);
+      if (!tenant) throw new GatewayError('NOT_FOUND', 'Tenant does not exist', 404);
+      const manifest = parsePluginManifest(input.manifest);
+      const installId = pluginInstallId(tenant.id, manifest.id);
+      const existing = pluginInstalls.get(installId);
+      if (existing && !input.replace) {
+        throw new GatewayError('CONFLICT', 'Plugin is already installed in this tenant', 409);
+      }
+      if (existing) {
+        for (const sourceId of existing.sourceIds) sources.delete(sourceId);
+        pluginInstalls.delete(installId);
+      }
+      const { sources: materialized, secretNames } = materializePluginSources(manifest, tenant.id, {
+        mode: options.mode ?? 'local',
+        enableExecutables: input.enableExecutables,
+      });
+      const created = [];
+      for (const source of materialized) created.push(await this.createSource(source));
+      const install: PluginInstallRecord = {
+        id: installId, tenantId: tenant.id, pluginId: manifest.id, pluginName: manifest.name,
+        version: manifest.version, enabled: true, sourceIds: created.map(source => source.id),
+        secretNames, manifest, createdAt: nowIso(), updatedAt: nowIso(),
+      };
+      pluginInstalls.set(installId, install);
+      return install;
+    },
+
+    async uninstallPlugin(id: string) {
+      const install = pluginInstalls.get(id);
+      if (!install) throw new GatewayError('NOT_FOUND', 'Plugin install does not exist', 404);
+      for (const sourceId of install.sourceIds) sources.delete(sourceId);
+      pluginInstalls.delete(id);
+    },
+
+    async setPluginEnabled(id: string, enabled: boolean) {
+      const install = pluginInstalls.get(id);
+      if (!install) throw new GatewayError('NOT_FOUND', 'Plugin install does not exist', 404);
+      const updated = { ...install, enabled, updatedAt: nowIso() };
+      pluginInstalls.set(id, updated);
+      for (const sourceId of install.sourceIds) {
+        const source = sources.get(sourceId);
+        if (source) sources.set(sourceId, { ...source, enabled, health: enabled ? 'healthy' : 'disabled', updatedAt: nowIso() });
+      }
+      return updated;
     },
 
     async listTokens() {
@@ -1215,6 +1342,8 @@ export function createMockRuntime(
           ).length,
           capabilities: capabilities.size,
           profiles: profiles.size,
+          tenants: tenants.size,
+          pluginInstalls: pluginInstalls.size,
           pendingApprovals: [...approvals.values()].filter(
             (a) => a.status === 'pending',
           ).length,

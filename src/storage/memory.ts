@@ -6,6 +6,8 @@ interface Tables {
   capabilities: T.CapabilityRecord;
   overlays: T.NormalizationOverlay;
   profiles: T.ProfileRecord;
+  tenants: T.TenantRecord;
+  plugin_installs: T.PluginInstallRecord;
   policies: T.SafetyPolicyRule;
   approvals: T.ApprovalRequestRecord;
   proposals: T.CapabilityProposalRecord;
@@ -23,7 +25,8 @@ interface Tables {
 }
 
 export const tables = {
-  sources: ['name'], capabilities: ['sourceId'], overlays: [], profiles: ['name'],
+  sources: ['name', 'tenantId'], capabilities: ['sourceId'], overlays: [], profiles: ['name', 'tenantId'],
+  tenants: ['name'], plugin_installs: ['tenantId', 'pluginId'],
   policies: [], approvals: ['status'], proposals: ['status'],
   telemetry: ['profileId', 'sourceId', 'timestamp'], client_tokens: ['tokenHash'],
   oauth_clients: [], oauth_codes: [], oauth_refresh_tokens: [], auth_tickets: ['sourceId'],
@@ -36,10 +39,18 @@ export type Row<K extends Table> = Tables[K];
 export type Criteria = Record<string, string | undefined>;
 export type ConfigChange = { table: Table; key: string; row?: Row<Table> };
 
+export function defaultTenant(): T.TenantRecord {
+  const timestamp = new Date().toISOString();
+  return {
+    id: 'default', name: 'default', description: 'Default operator workspace',
+    createdAt: timestamp, updatedAt: timestamp,
+  };
+}
+
 export function defaultProfile(): T.ProfileRecord {
   const timestamp = new Date().toISOString();
   return {
-    id: 'default', name: 'default', description: '', defaultExposure: 'direct',
+    id: 'default', name: 'default', description: '', tenantId: 'default', defaultExposure: 'direct',
     directToolBudget: 24, rules: [], createdAt: timestamp, updatedAt: timestamp,
   };
 }
@@ -87,6 +98,16 @@ export abstract class RecordStorage implements T.StorageAdapter {
   }
   upsertProfile(row: T.ProfileRecord) { return this.write('profiles', row.id, row); }
   deleteProfile(id: string) { return this.remove('profiles', id); }
+  listTenants() { return this.scan('tenants'); }
+  async getTenant(idOrName: string) {
+    return (await this.read('tenants', idOrName)) ?? (await this.scan('tenants', { name: idOrName }))[0] ?? null;
+  }
+  upsertTenant(row: T.TenantRecord) { return this.write('tenants', row.id, row); }
+  deleteTenant(id: string) { return this.remove('tenants', id); }
+  listPluginInstalls(tenantId?: string) { return this.scan('plugin_installs', { tenantId }); }
+  getPluginInstall(id: string) { return this.read('plugin_installs', id); }
+  upsertPluginInstall(row: T.PluginInstallRecord) { return this.write('plugin_installs', row.id, row); }
+  deletePluginInstall(id: string) { return this.remove('plugin_installs', id); }
   listPolicies() { return this.scan('policies'); }
   getPolicy(id: string) { return this.read('policies', id); }
   upsertPolicy(row: T.SafetyPolicyRule) { return this.write('policies', row.id, row); }

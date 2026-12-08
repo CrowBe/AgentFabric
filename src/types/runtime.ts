@@ -17,6 +17,9 @@ import type {
   McpEventTypeRecord,
   NormalizationOverlay,
   OAuthClientRecord,
+  CreateTenantInput,
+  InstallPluginInput,
+  PluginInstallRecord,
   PortableConfigBundle,
   ProfileRecord,
   ProposalStatus,
@@ -26,6 +29,7 @@ import type {
   SourceRecord,
   TelemetryEventRecord,
   TelemetrySummary,
+  TenantRecord,
   UpdateProfileInput,
   UpdateSourceInput,
   UpstreamOAuthStatus,
@@ -168,6 +172,16 @@ export interface GatewayRuntime {
   createProfile(input: CreateProfileInput): Promise<ProfileRecord>;
   updateProfile(id: string, patch: UpdateProfileInput): Promise<ProfileRecord>;
   deleteProfile(id: string): Promise<void>;
+
+  listTenants(): Promise<TenantRecord[]>;
+  getTenant(idOrName: string): Promise<TenantRecord | null>;
+  createTenant(input: CreateTenantInput): Promise<TenantRecord>;
+  deleteTenant(id: string): Promise<void>;
+  listPluginInstalls(tenantId?: string): Promise<PluginInstallRecord[]>;
+  getPluginInstall(id: string): Promise<PluginInstallRecord | null>;
+  installPlugin(input: InstallPluginInput): Promise<PluginInstallRecord>;
+  uninstallPlugin(id: string): Promise<void>;
+  setPluginEnabled(id: string, enabled: boolean): Promise<PluginInstallRecord>;
 
   listTokens(): Promise<ClientTokenRecord[]>;
   createToken(input: {
