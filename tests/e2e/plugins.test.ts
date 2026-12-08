@@ -165,3 +165,68 @@ it('rejects tenant ids that collide with existing profiles and syncs installs on
   const installs = await api<{ installs: unknown[] }>(gateway, '/plugins?tenantId=shop');
   expect(installs.installs).toEqual([]);
 });
+
+it('preserves retained secrets on replace and unschedules interval refreshes on disable/uninstall', async () => {
+  const upstream = await httpMcp({ bearer: 'upgrade-token' });
+  const gateway = await startGateway();
+  await api(gateway, '/tenants', 'POST', { id: 'ops', name: 'ops' }, 201);
+
+  const retainedSecret = pluginSecretName('ops', 'echo-kit', 'bearer');
+  const obsoleteSecret = pluginSecretName('ops', 'echo-kit', 'legacy');
+  await api(gateway, `/secrets/${encodeURIComponent(retainedSecret)}`, 'PUT', { value: 'upgrade-token' });
+  await api(gateway, `/secrets/${encodeURIComponent(obsoleteSecret)}`, 'PUT', { value: 'old-value' });
+
+  const base = await loadManifest('echo-kit.json', upstream.mcpUrl);
+  const initialManifest: PluginManifest = {
+    ...base,
+    auth: [
+      ...(base.auth ?? []),
+      { alias: 'legacy', kind: 'bearer_secret' },
+    ],
+    sources: base.sources.map(source => source.localId === 'mcp'
+      ? { ...source, refreshPolicy: { mode: 'interval', intervalSeconds: 0.08 } }
+      : source),
+  };
+
+  const { install } = await api<{ install: { id: string; sourceIds: string[] } }>(
+    gateway, '/plugins/install', 'POST', { tenantId: 'ops', manifest: initialManifest }, 201,
+  );
+
+  const upgradedManifest: PluginManifest = {
+    ...base,
+    version: '1.1.0',
+    sources: base.sources.map(source => source.localId === 'mcp'
+      ? { ...source, refreshPolicy: { mode: 'interval', intervalSeconds: 0.08 } }
+      : source),
+  };
+  await api(gateway, '/plugins/install', 'POST', {
+    tenantId: 'ops',
+    manifest: upgradedManifest,
+    replace: true,
+  }, 201);
+
+  const secrets = await api<{ secrets: Array<{ name: string }> }>(gateway, '/secrets');
+  const secretNames = secrets.secrets.map(secret => secret.name);
+  expect(secretNames).toContain(retainedSecret);
+  expect(secretNames).not.toContain(obsoleteSecret);
+
+  const client = mcpClient(gateway, await clientToken(gateway, 'ops'), 'ops');
+  await client.tool('http_echo', { value: 'after-replace' });
+  expect(upstream.credentials.at(-1)).toBe('Bearer upgrade-token');
+
+  await api(gateway, `/plugins/${encodeURIComponent(install.id)}/enabled`, 'POST', { enabled: false });
+  await new Promise(resolve => setTimeout(resolve, 120));
+  const countWhileDisabled = upstream.credentials.length;
+  await new Promise(resolve => setTimeout(resolve, 220));
+  expect(upstream.credentials.length).toBe(countWhileDisabled);
+
+  await api(gateway, `/plugins/${encodeURIComponent(install.id)}/enabled`, 'POST', { enabled: true });
+  await new Promise(resolve => setTimeout(resolve, 220));
+  expect(upstream.credentials.length).toBeGreaterThan(countWhileDisabled);
+
+  await api(gateway, `/plugins/${encodeURIComponent(install.id)}`, 'DELETE');
+  await new Promise(resolve => setTimeout(resolve, 120));
+  const countAfterUninstall = upstream.credentials.length;
+  await new Promise(resolve => setTimeout(resolve, 220));
+  expect(upstream.credentials.length).toBe(countAfterUninstall);
+});

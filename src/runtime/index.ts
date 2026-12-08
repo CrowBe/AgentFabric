@@ -279,6 +279,14 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
       } finally { sourceCreates.delete(id); }
     }
 
+    async function teardownSource(id: string) {
+      await upstreams.mutate(id, async () => {
+        upstreams.unschedule(id);
+        if (!await storage.getSource(id)) return;
+        await upstreamOAuth.disconnect(id, () => storage.deleteSource(id));
+      });
+    }
+
     async function revokeProfileCredentials(profileIds: string[]) {
       if (!profileIds.length) return;
       const revokedAt = now();
@@ -511,20 +519,19 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
         const installId = pluginInstallId(tenant.id, manifest.id);
         const existing = await storage.getPluginInstall(installId);
         if (existing && !input.replace) throw new GatewayError('CONFLICT', 'Plugin is already installed in this tenant');
-        if (existing) {
-          await detachPluginProfileRules(storage, tenant.id, existing.sourceIds);
-          for (const sourceId of existing.sourceIds) await storage.deleteSource(sourceId);
-          for (const secretName of existing.secretNames) await secrets.delete(secretName).catch(() => {});
-          await storage.deletePluginInstall(installId);
-        }
         const { sources, secretNames } = materializePluginSources(manifest, tenant.id, {
           mode, enableExecutables: input.enableExecutables, secrets,
         });
+        if (existing) {
+          await detachPluginProfileRules(storage, tenant.id, existing.sourceIds);
+          for (const sourceId of existing.sourceIds) await teardownSource(sourceId);
+          await storage.deletePluginInstall(installId);
+        }
         const created: T.SourceRecord[] = [];
         try {
           for (const sourceInput of sources) created.push(await saveSource(sourceInput));
         } catch (error) {
-          for (const source of created) await storage.deleteSource(source.id).catch(() => {});
+          for (const source of created) await teardownSource(source.id).catch(() => {});
           throw error;
         }
         const install: T.PluginInstallRecord = {
@@ -534,6 +541,12 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
         };
         await storage.upsertPluginInstall(install);
         await attachPluginProfileRules(storage, tenant.id, install);
+        if (existing) {
+          const retainedSecrets = new Set(secretNames);
+          for (const secretName of existing.secretNames) {
+            if (!retainedSecrets.has(secretName)) await secrets.delete(secretName).catch(() => {});
+          }
+        }
         await emitCatalog();
         return install;
       }),
@@ -541,7 +554,7 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
         const install = await storage.getPluginInstall(id);
         if (!install) throw new GatewayError('NOT_FOUND', 'Plugin install does not exist');
         await detachPluginProfileRules(storage, install.tenantId, install.sourceIds);
-        for (const sourceId of install.sourceIds) await storage.deleteSource(sourceId);
+        for (const sourceId of install.sourceIds) await teardownSource(sourceId);
         for (const secretName of install.secretNames) await secrets.delete(secretName).catch(() => {});
         await storage.deletePluginInstall(id);
         await emitCatalog();
@@ -552,12 +565,26 @@ export async function createGatewayRuntime(options: T.RuntimeOptions): Promise<T
         const updated: T.PluginInstallRecord = { ...install, enabled, updatedAt: now() };
         await storage.upsertPluginInstall(updated);
         for (const sourceId of install.sourceIds) {
-          const source = await storage.getSource(sourceId);
-          if (!source) continue;
-          await storage.upsertSource({
-            ...source, enabled, health: enabled ? 'initializing' : 'disabled', updatedAt: now(),
+          let nextSource: T.SourceRecord | undefined;
+          await upstreams.mutate(sourceId, async () => {
+            const source = await storage.getSource(sourceId);
+            if (!source) return;
+            if (mode === 'remote' && enabled && (source.kind === 'cli_wrapper' || source.kind === 'mcp_stdio')) {
+              requireLocalCli(mode);
+            }
+            nextSource = {
+              ...source,
+              enabled,
+              health: enabled ? (source.authConfig.oauth ? 'auth_required' : 'initializing') : 'disabled',
+              updatedAt: new Date(Math.max(Date.now(), Date.parse(source.updatedAt) + 1)).toISOString(),
+            };
+            await storage.upsertSource(nextSource);
+            if (enabled) upstreams.schedule(nextSource);
+            else upstreams.unschedule(sourceId);
           });
-          if (enabled) await upstreams.refresh(sourceId).catch(() => {});
+          if (enabled && nextSource && !nextSource.authConfig.oauth) {
+            await upstreams.refresh(sourceId).catch(() => {});
+          }
         }
         await emitCatalog();
         return updated;
