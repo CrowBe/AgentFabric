@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "id": "echo-kit",
+  "name": "Echo Kit",
+  "version": "1.0.0",
+  "description": "Bundles an authenticated HTTP MCP echo server with a companion skill",
+  "auth": [
+    {
+      "alias": "bearer",
+      "kind": "bearer_secret",
+      "instructions": "Set the upstream bearer token for this tenant install"
+    }
+  ],
+  "sources": [
+    {
+      "localId": "mcp",
+      "name": "Echo MCP",
+      "kind": "mcp_http",
+      "authAlias": "bearer",
+      "refreshPolicy": { "mode": "on_connect" },
+      "config": {
+        "kind": "mcp_http",
+        "url": "http://127.0.0.1:9/mcp"
+      }
+    },
+    {
+      "localId": "guide",
+      "name": "Echo Guide",
+      "kind": "skill",
+      "refreshPolicy": { "mode": "manual" },
+      "config": {
+        "kind": "skill",
+        "slug": "echo-guide",
+        "title": "Echo Guide",
+        "description": "How to call the echo MCP tool from this plugin",
+        "content": "# Echo Guide\n\nCall the http_echo tool with a message payload.\n",
+        "tags": ["echo", "plugin"]
+      }
+    }
+  ]
+}

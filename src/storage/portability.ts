@@ -70,7 +70,7 @@ const sourceSchema = z.strictObject({
 
 const dates = { createdAt: timestamp, updatedAt: timestamp };
 export const profileSchema = z.strictObject({
-  id, name: id, description: text, defaultExposure: z.enum(['direct', 'searchable']),
+  id, name: id, description: text, tenantId: id.default('default'), defaultExposure: z.enum(['direct', 'searchable']),
   directToolBudget: z.int().nonnegative(), rules: z.array(z.strictObject({
     id, sourceId: optionalText, capabilityId: optionalText, capabilityPattern: optionalText,
     group: optionalText, kind: capabilityKind.optional(), exposure: exposure.optional(), permission: permission.optional(),
@@ -193,13 +193,17 @@ export async function importConfig(
   }
   const timestamp = new Date().toISOString();
   const records = bundle.sources.map(source => {
+    const previous = oldSources.find(old => old.id === source.id);
     const isExecutable = source.kind === 'cli_wrapper' || source.kind === 'mcp_stdio';
     const enabled = isExecutable && !enableExecutables ? false : source.enabled;
     return {
       ...source,
       enabled,
       health: enabled ? ('initializing' as const) : ('disabled' as const),
-      createdAt: oldSources.find(old => old.id === source.id)?.createdAt ?? timestamp,
+      tenantId: previous?.tenantId ?? 'default',
+      ...(previous?.pluginId ? { pluginId: previous.pluginId } : {}),
+      ...(previous?.pluginLocalId ? { pluginLocalId: previous.pluginLocalId } : {}),
+      createdAt: previous?.createdAt ?? timestamp,
       updatedAt: timestamp,
     };
   });

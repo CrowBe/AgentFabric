@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "github-skills-demo",
+  "name": "GitHub Skills Demo",
+  "version": "1.0.0",
+  "description": "Public GitHub skill repo plugin for live skill discovery",
+  "sources": [
+    {
+      "localId": "repo",
+      "name": "Anthropic Skills Sample",
+      "kind": "skill_repo",
+      "refreshPolicy": { "mode": "manual" },
+      "config": {
+        "kind": "skill_repo",
+        "url": "https://github.com/anthropics/skills",
+        "path": "skills",
+        "includeSkills": ["docx"]
+      }
+    }
+  ]
+}

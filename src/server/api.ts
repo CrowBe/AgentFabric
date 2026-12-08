@@ -9,15 +9,18 @@ import {
   createPolicySchema,
   createProfileSchema,
   createSourceSchema,
+  createTenantSchema,
   createTokenSchema,
   decideApprovalSchema,
   draftPolicySchema,
   emitEventSchema,
   importConfigSchema,
+  installPluginSchema,
   occurrenceQuerySchema,
   overlayDraftSchema,
   overlayInputSchema,
   parseInput,
+  pluginEnabledSchema,
   profileQuerySchema,
   proposalQuerySchema,
   recipeInstantiateSchema,
@@ -27,6 +30,7 @@ import {
   statusQuerySchema,
   telemetryEventsQuerySchema,
   telemetrySummaryQuerySchema,
+  tenantQuerySchema,
   updateProfileSchema,
   updateSourceSchema,
 } from './schemas.js';
@@ -189,6 +193,46 @@ export function createApi(runtime: GatewayRuntime): Hono {
     return c.json(
       buildConnectSnippets({ profile, publicUrl: runtime.publicUrl, mode: runtime.mode }),
     );
+  });
+
+  api.get('/tenants', async (c) => c.json({ tenants: await runtime.listTenants() }));
+  api.post('/tenants', async (c) => {
+    const input = await readJson(c, createTenantSchema);
+    return c.json({ tenant: await runtime.createTenant(input) }, 201);
+  });
+  api.get('/tenants/:id', async (c) => {
+    const id = c.req.param('id');
+    return c.json({ tenant: requireFound(await runtime.getTenant(id), 'Tenant', id) });
+  });
+  api.delete('/tenants/:id', async (c) => {
+    await runtime.deleteTenant(c.req.param('id'));
+    return c.json({ ok: true });
+  });
+
+  api.get('/plugins', async (c) => {
+    const { tenantId } = parseQuery(c, tenantQuerySchema);
+    return c.json({ installs: await runtime.listPluginInstalls(tenantId) });
+  });
+  api.post('/plugins/install', async (c) => {
+    const input = await readJson(c, installPluginSchema);
+    return c.json({ install: await runtime.installPlugin({
+      tenantId: input.tenantId,
+      manifest: input.manifest as never,
+      replace: input.replace,
+      enableExecutables: input.enableExecutables,
+    }) }, 201);
+  });
+  api.get('/plugins/:id', async (c) => {
+    const id = c.req.param('id');
+    return c.json({ install: requireFound(await runtime.getPluginInstall(id), 'Plugin install', id) });
+  });
+  api.post('/plugins/:id/enabled', async (c) => {
+    const { enabled } = await readJson(c, pluginEnabledSchema);
+    return c.json({ install: await runtime.setPluginEnabled(c.req.param('id'), enabled) });
+  });
+  api.delete('/plugins/:id', async (c) => {
+    await runtime.uninstallPlugin(c.req.param('id'));
+    return c.json({ ok: true });
   });
 
   api.get('/tokens', async (c) => c.json({ tokens: await runtime.listTokens() }));

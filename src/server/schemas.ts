@@ -163,6 +163,9 @@ export const createSourceSchema: z.ZodType<CreateSourceInput> = z
     config: sourceConfigSchema,
     authConfig: authConfigSchema.optional(),
     refreshPolicy: refreshPolicySchema.optional(),
+    tenantId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).optional(),
+    pluginId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).optional(),
+    pluginLocalId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).optional(),
   })
   .refine((v) => v.kind === v.config.kind, {
     path: ['config', 'kind'],
@@ -200,6 +203,7 @@ export const createProfileSchema: z.ZodType<CreateProfileInput> = z.strictObject
   id: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/i).optional(),
   name: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/i, 'Use letters, digits, - _ .'),
   description: z.string().max(2048).optional(),
+  tenantId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).optional(),
   defaultExposure: z.enum(['direct', 'searchable']).optional(),
   directToolBudget: budget.optional(),
   rules: z.array(profileRuleSchema).max(512).optional(),
@@ -209,11 +213,33 @@ export const updateProfileSchema: z.ZodType<UpdateProfileInput> = z
   .strictObject({
     name: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/i).optional(),
     description: z.string().max(2048).optional(),
+    tenantId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).optional(),
     defaultExposure: z.enum(['direct', 'searchable']).optional(),
     directToolBudget: budget.optional(),
     rules: z.array(profileRuleSchema).max(512).optional(),
   })
   .refine((v) => Object.keys(v).length > 0, { message: 'Provide at least one field' });
+
+export const createTenantSchema = z.strictObject({
+  id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).optional(),
+  name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/),
+  description: z.string().max(2048).optional(),
+});
+
+export const installPluginSchema = z.strictObject({
+  tenantId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/),
+  manifest: z.unknown(),
+  replace: z.boolean().optional(),
+  enableExecutables: z.boolean().optional(),
+});
+
+export const pluginEnabledSchema = z.strictObject({
+  enabled: z.boolean(),
+});
+
+export const tenantQuerySchema = z.strictObject({
+  tenantId: z.string().optional(),
+});
 
 export const overlayInputSchema = z.strictObject({
   displayName: z.string().max(256).optional(),
@@ -302,6 +328,7 @@ const bundleProfileSchema = z.strictObject({
   id: nonEmpty,
   name: nonEmpty,
   description: z.string(),
+  tenantId: z.string().default('default'),
   defaultExposure: z.enum(['direct', 'searchable']),
   directToolBudget: budget,
   rules: z.array(profileRuleSchema).max(512),

@@ -197,6 +197,9 @@ export interface SourceRecord {
   authConfig: SourceAuthConfig;
   refreshPolicy: RefreshPolicy;
   health: SourceHealthStatus;
+  tenantId: string;
+  pluginId?: string;
+  pluginLocalId?: string;
   lastError?: string;
   lastRefreshedAt?: string;
   createdAt: string;
@@ -211,6 +214,9 @@ export interface CreateSourceInput {
   config: SourceConfig;
   authConfig?: SourceAuthConfig;
   refreshPolicy?: RefreshPolicy;
+  tenantId?: string;
+  pluginId?: string;
+  pluginLocalId?: string;
 }
 
 export interface UpdateSourceInput {
@@ -300,6 +306,7 @@ export interface ProfileRecord {
   id: string;
   name: string;
   description: string;
+  tenantId: string;
   defaultExposure: 'direct' | 'searchable';
   directToolBudget: number;
   rules: ProfileRule[];
@@ -311,6 +318,7 @@ export interface CreateProfileInput {
   id?: string;
   name: string;
   description?: string;
+  tenantId?: string;
   defaultExposure?: 'direct' | 'searchable';
   directToolBudget?: number;
   rules?: ProfileRule[];
@@ -319,9 +327,87 @@ export interface CreateProfileInput {
 export interface UpdateProfileInput {
   name?: string;
   description?: string;
+  tenantId?: string;
   defaultExposure?: 'direct' | 'searchable';
   directToolBudget?: number;
   rules?: ProfileRule[];
+}
+
+export interface TenantRecord {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateTenantInput {
+  id?: string;
+  name: string;
+  description?: string;
+}
+
+export interface PluginAuthRequirement {
+  alias: string;
+  kind: 'bearer_secret' | 'header_secret' | 'env_secrets' | 'oauth2';
+  headerName?: string;
+  envMap?: Record<string, string>;
+  oauth?: UpstreamOAuthConfig;
+  requiredSecrets?: string[];
+  cliLoginCommand?: string;
+  instructions?: string;
+}
+
+export interface PluginSourceSpec {
+  localId: string;
+  name: string;
+  kind: SourceKind;
+  enabled?: boolean;
+  config: SourceConfig;
+  authAlias?: string;
+  authConfig?: SourceAuthConfig;
+  refreshPolicy?: RefreshPolicy;
+}
+
+export interface PluginManifest {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  auth?: PluginAuthRequirement[];
+  sources: PluginSourceSpec[];
+  profileRules?: Array<{
+    id?: string;
+    sourceLocalId?: string;
+    capabilityId?: string;
+    capabilityPattern?: string;
+    group?: string;
+    kind?: CapabilityKind;
+    exposure?: ExposureTier;
+    permission?: RulePermission;
+  }>;
+}
+
+export interface PluginInstallRecord {
+  id: string;
+  tenantId: string;
+  pluginId: string;
+  pluginName: string;
+  version: string;
+  enabled: boolean;
+  sourceIds: string[];
+  secretNames: string[];
+  manifest: PluginManifest;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InstallPluginInput {
+  tenantId: string;
+  manifest: PluginManifest;
+  replace?: boolean;
+  enableExecutables?: boolean;
 }
 
 export interface SafetyPolicyRule {
@@ -585,6 +671,8 @@ export interface GatewayStatus {
     degradedSources: number;
     capabilities: number;
     profiles: number;
+    tenants: number;
+    pluginInstalls: number;
     pendingApprovals: number;
     pendingProposals: number;
     activeTokens: number;

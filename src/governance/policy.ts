@@ -1,3 +1,4 @@
+import { profileTenantId, sourceTenantId } from '../plugins/index.js';
 import type * as T from '../types/index.js';
 import { strictSchema } from '../validation/schema.js';
 
@@ -48,7 +49,10 @@ export async function effectiveCatalog(storage: T.StorageAdapter, profile: T.Pro
   const [sources, capabilities, overlays, policies] = await Promise.all([
     storage.listSources(), storage.listCapabilities(), storage.listOverlays(), storage.listPolicies(),
   ]);
-  const sourceIndex = new Map(sources.map(source => [source.id, source]));
+  const tenantId = profileTenantId(profile);
+  const sourceIndex = new Map(sources
+    .filter(source => sourceTenantId(source) === tenantId)
+    .map(source => [source.id, source]));
   const overlayIndex = new Map(overlays.filter(overlay => overlay.appliedByOperator).map(overlay => [overlay.capabilityId, overlay]));
   const effective: T.EffectiveCapability[] = [];
   for (const cap of capabilities) {

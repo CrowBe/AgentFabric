@@ -42,6 +42,13 @@ Commands:
   recipes list                  List starter recipes
   events list                   List event occurrences
   events emit NAME              Emit an event (--data JSON, --source ID)
+  tenants list                  List operator-owned workspace tenants
+  tenants create NAME           Create a tenant (--id ID, --description TEXT)
+  plugins list                  List plugin installs (--tenant ID)
+  plugins install FILE          Install a plugin manifest (--tenant ID, --replace, --enable-executables)
+  plugins uninstall ID          Uninstall a plugin install
+  plugins enable ID             Enable a plugin install
+  plugins disable ID            Disable a plugin install
 
 Connection options (all commands except start and recipes):
   --url URL        Gateway URL (default $AGENTFABRIC_URL or http://127.0.0.1:7432)
@@ -82,6 +89,10 @@ const OPTIONS = {
   limit: { type: 'string' },
   source: { type: 'string' },
   data: { type: 'string' },
+  tenant: { type: 'string' },
+  description: { type: 'string' },
+  id: { type: 'string' },
+  'enable-executables': { type: 'boolean' },
 } as const;
 
 async function readStoredToken(homeDir: string | undefined): Promise<string | undefined> {
@@ -436,6 +447,100 @@ export async function runCli(
           return 0;
         }
         throw new CliError('Usage: agentfabric proposals list|activate|reject');
+      }
+      case 'tenants': {
+        if (sub === 'list') {
+          const { tenants } = await client.api.call<{
+            tenants: Array<{ id: string; name: string; description: string }>;
+          }>('GET', '/api/tenants');
+          if (values.json) out(JSON.stringify({ tenants }, null, 2));
+          else if (tenants.length === 0) out('No tenants.');
+          else {
+            out(table([
+              ['ID', 'NAME', 'DESCRIPTION'],
+              ...tenants.map((tenant) => [tenant.id, tenant.name, tenant.description || '-']),
+            ]));
+          }
+          return 0;
+        }
+        if (sub === 'create') {
+          const name = rest[0] ?? values.name;
+          if (!name) throw new CliError('Usage: agentfabric tenants create NAME [--id ID] [--description TEXT]');
+          const { tenant } = await client.api.call<{ tenant: { id: string; name: string } }>('POST', '/api/tenants', {
+            name,
+            ...(values.id ? { id: values.id } : {}),
+            ...(values.description ? { description: values.description } : {}),
+          });
+          out(values.json ? JSON.stringify({ tenant }, null, 2) : `Created tenant ${tenant.id}`);
+          return 0;
+        }
+        throw new CliError('Usage: agentfabric tenants list|create');
+      }
+      case 'plugins': {
+        if (sub === 'list') {
+          const { installs } = await client.api.call<{
+            installs: Array<{ id: string; tenantId: string; pluginId: string; version: string; enabled: boolean; sourceIds: string[] }>;
+          }>('GET', `/api/plugins${q({ tenantId: values.tenant })}`);
+          if (values.json) out(JSON.stringify({ installs }, null, 2));
+          else if (installs.length === 0) out('No plugin installs.');
+          else {
+            out(table([
+              ['ID', 'TENANT', 'PLUGIN', 'VERSION', 'ENABLED', 'SOURCES'],
+              ...installs.map((install) => [
+                install.id, install.tenantId, install.pluginId, install.version,
+                install.enabled ? 'yes' : 'no', String(install.sourceIds.length),
+              ]),
+            ]));
+          }
+          return 0;
+        }
+        if (sub === 'install') {
+          const file = rest[0];
+          if (!file || !values.tenant) {
+            throw new CliError('Usage: agentfabric plugins install FILE --tenant ID [--replace] [--enable-executables]');
+          }
+          let manifest: unknown;
+          try {
+            manifest = JSON.parse(await io.readFile(file));
+          } catch {
+            throw new CliError(`Cannot read a JSON plugin manifest from ${file}`);
+          }
+          const { install } = await client.api.call<{ install: { id: string; sourceIds: string[] } }>(
+            'POST',
+            '/api/plugins/install',
+            {
+              tenantId: values.tenant,
+              manifest,
+              ...(values.replace ? { replace: true } : {}),
+              ...(values['enable-executables'] ? { enableExecutables: true } : {}),
+            },
+          );
+          out(values.json
+            ? JSON.stringify({ install }, null, 2)
+            : `Installed ${install.id} with ${install.sourceIds.length} source(s)`);
+          return 0;
+        }
+        if (sub === 'uninstall') {
+          const id = rest[0];
+          if (!id) throw new CliError('Usage: agentfabric plugins uninstall ID');
+          await client.api.call('DELETE', `/api/plugins/${encodeURIComponent(id)}`);
+          out(values.json ? JSON.stringify({ ok: true, id }, null, 2) : `Uninstalled ${id}`);
+          return 0;
+        }
+        if (sub === 'enable' || sub === 'disable') {
+          const id = rest[0];
+          if (!id) throw new CliError(`Usage: agentfabric plugins ${sub} ID`);
+          const { install } = await client.api.call<{ install: { id: string; enabled: boolean } }>(
+            'POST',
+            `/api/plugins/${encodeURIComponent(id)}/enabled`,
+            { enabled: sub === 'enable' },
+          );
+          out(values.json
+            ? JSON.stringify({ install }, null, 2)
+            : `Plugin ${install.id} is now ${install.enabled ? 'enabled' : 'disabled'}`);
+          return 0;
+        }
+        throw new CliError('Usage: agentfabric plugins list|install|uninstall|enable|disable');
       }
       case 'events': {
         if (sub === 'list') {

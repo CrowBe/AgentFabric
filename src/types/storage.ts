@@ -12,6 +12,7 @@ import type {
   OAuthAuthorizationCodeRecord,
   OAuthClientRecord,
   OAuthRefreshTokenRecord,
+  PluginInstallRecord,
   ProfileRecord,
   ProposalStatus,
   SafetyPolicyRule,
@@ -19,6 +20,7 @@ import type {
   SourceRecord,
   TelemetryEventRecord,
   TelemetrySummary,
+  TenantRecord,
   UpstreamOAuthStateRecord,
   UpstreamOAuthTokenRecord,
 } from './domain.js';
@@ -71,6 +73,16 @@ export interface StorageAdapter {
   getProfile(idOrName: string): Promise<ProfileRecord | null>;
   upsertProfile(profile: ProfileRecord): Promise<void>;
   deleteProfile(id: string): Promise<void>;
+
+  listTenants(): Promise<TenantRecord[]>;
+  getTenant(idOrName: string): Promise<TenantRecord | null>;
+  upsertTenant(tenant: TenantRecord): Promise<void>;
+  deleteTenant(id: string): Promise<void>;
+
+  listPluginInstalls(tenantId?: string): Promise<PluginInstallRecord[]>;
+  getPluginInstall(id: string): Promise<PluginInstallRecord | null>;
+  upsertPluginInstall(install: PluginInstallRecord): Promise<void>;
+  deletePluginInstall(id: string): Promise<void>;
 
   listPolicies(): Promise<SafetyPolicyRule[]>;
   getPolicy(id: string): Promise<SafetyPolicyRule | null>;

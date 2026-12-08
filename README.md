@@ -49,6 +49,18 @@ One endpoint (`/mcp/<profile>`) serves tools, prompts, resources, skills (`skill
 
 Sources come in seven kinds: `mcp_stdio`, `mcp_http`, `cli_wrapper`, `composite`, `skill`, `skill_repo`, and `shared_folder`. Their capabilities are pooled, normalised, and scoped per profile.
 
+### Plugins and operator tenants
+
+A plugin is a secret-free JSON manifest that installs MCP sources, skills, and shared auth aliases as one unit. Operator-owned tenants (workspace partitions under a single operator) isolate installs and vault secret names so the same plugin can be installed into `work` and `personal` with different credentials. Any harness that points at a tenant profile still uses one `/mcp/<profile>` URL—no per-provider plugin config.
+
+```sh
+agentfabric tenants create work
+agentfabric plugins install ./plugin.json --tenant work
+agentfabric token create --profile work
+```
+
+Manifests declare `schemaVersion: 1`, a plugin `id`/`version`, optional shared `auth` aliases, and one or more `sources`. Vault names are remapped to `tenant.<tenant>.plugin.<plugin>.<alias>`; raw credentials are rejected.
+
 - Every profile always gets four built-in meta-tools: `fabric_search`, `fabric_inspect`, `fabric_call`, and `fabric_propose_capability`.
 - `tools/list` shows built-ins plus up to `directToolBudget` pooled tools (default `24`). Overflow tools become `searchable` and are reached through `fabric_search` and `fabric_call`.
 - Both `initialize` and `server/discover` return instructions on finding tools and loading task-relevant skills. For clients that surface only tools, the `fabric_search` description carries the skill guidance and a short list of available direct skill names for the active profile. Use `fabric_search` with `kind: "skill"` and read a match with `fabric_call` using the same kind.
@@ -77,7 +89,7 @@ harness ──HTTPS──▶ Hono app (src/server) ──▶ GatewayRuntime (src
 
 - **`src/server`**: transport only. Routes delegate to the `GatewayRuntime` contract in `src/types`. Operator routes (`/api/*`) fail closed with `401` unless `authenticateOperator` passes. Inputs are validated with strict Zod schemas that reject unexpected fields.
 - **`src/deploy`**: `node.ts` (persistent launcher), `cloudflare.ts` (Workers adapter, always `remote` mode), `recipes.ts` (generic starter recipes).
-- **`src/cli`**: `agentfabric start | status | token create | export | import | approvals list|approve|deny | skills list|add | proposals list|activate|reject | recipes list | events list|emit`. Connection flags: `--url` (`AGENTFABRIC_URL`), `--token` (`AGENTFABRIC_OPERATOR_TOKEN` or `<home>/operator-token`), `--home`, `--json`.
+- **`src/cli`**: `agentfabric start | status | token create | export | import | approvals list|approve|deny | skills list|add | proposals list|activate|reject | recipes list | events list|emit | tenants list|create | plugins list|install|uninstall|enable|disable`. Connection flags: `--url` (`AGENTFABRIC_URL`), `--token` (`AGENTFABRIC_OPERATOR_TOKEN` or `<home>/operator-token`), `--home`, `--json`.
 - **`web/`**: the operator console built on `@ui-sdk/react`: onboarding, LLM-drafted overlays, skills and shared folders, profiles and direct-tool budgets, live approvals, events, auth and secrets, telemetry, and secret-free export/import.
 
 Security properties worth knowing:
