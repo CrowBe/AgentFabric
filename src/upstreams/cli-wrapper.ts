@@ -65,6 +65,55 @@ function serializeArg(value: unknown): string {
   return serialized;
 }
 
+const forbiddenJsonKeys = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertNoNullBytes(value: unknown): void {
+  if (typeof value === 'string') {
+    if (value.includes('\0')) throw new GatewayError('INVALID_INPUT', 'CLI arguments cannot contain null bytes');
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoNullBytes(item);
+    return;
+  }
+  if (typeof value === 'object' && value !== null) {
+    for (const [key, entry] of Object.entries(value)) {
+      if (key.includes('\0')) throw new GatewayError('INVALID_INPUT', 'CLI arguments cannot contain null bytes');
+      assertNoNullBytes(entry);
+    }
+  }
+}
+
+function setJsonPath(target: Record<string, unknown>, path: string[], value: unknown) {
+  if (path.length === 0) throw new GatewayError('INVALID_INPUT', 'JSON merge path cannot be empty');
+  assertNoNullBytes(value);
+  let cursor = target;
+  for (let index = 0; index < path.length - 1; index++) {
+    const segment = path[index]!;
+    if (forbiddenJsonKeys.has(segment) || segment.includes('\0')) {
+      throw new GatewayError('INVALID_INPUT', 'Invalid JSON merge path segment');
+    }
+    const existing = cursor[segment];
+    if (existing === undefined) {
+      const next: Record<string, unknown> = Object.create(null);
+      cursor[segment] = next;
+      cursor = next;
+    } else if (typeof existing === 'object' && existing !== null && !Array.isArray(existing)) {
+      cursor = existing as Record<string, unknown>;
+    } else {
+      throw new GatewayError('INVALID_INPUT', 'Conflicting JSON merge path');
+    }
+  }
+  const leaf = path[path.length - 1]!;
+  if (forbiddenJsonKeys.has(leaf) || leaf.includes('\0')) {
+    throw new GatewayError('INVALID_INPUT', 'Invalid JSON merge path segment');
+  }
+  if (Object.hasOwn(cursor, leaf)) {
+    throw new GatewayError('INVALID_INPUT', 'Duplicate JSON merge path');
+  }
+  cursor[leaf] = value;
+}
+
 function argv(config: CliWrapperSourceConfig, args: Record<string, unknown>) {
   const resolved = config.argsTemplate.map(template => {
     const result = template.replaceAll(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, key: string) => {
@@ -74,6 +123,7 @@ function argv(config: CliWrapperSourceConfig, args: Record<string, unknown>) {
     if (result.includes('\0')) throw new GatewayError('INVALID_INPUT', 'CLI arguments cannot contain null bytes');
     return result;
   });
+  const jsonBodies = new Map<string, Record<string, unknown>>();
   for (const spec of config.optionalArgs ?? []) {
     if (spec.flag.includes('\0')) throw new GatewayError('INVALID_INPUT', 'CLI arguments cannot contain null bytes');
     if (!Object.hasOwn(args, spec.key)) continue;
@@ -88,9 +138,21 @@ function argv(config: CliWrapperSourceConfig, args: Record<string, unknown>) {
           resolved.push(spec.flag, serializeArg(item));
         }
       }
+    } else if (spec.mode === 'json_merge') {
+      let body = jsonBodies.get(spec.flag);
+      if (!body) {
+        body = Object.create(null) as Record<string, unknown>;
+        jsonBodies.set(spec.flag, body);
+      }
+      setJsonPath(body, spec.jsonPath ?? [], raw);
     } else {
       resolved.push(spec.flag, serializeArg(raw));
     }
+  }
+  for (const [flag, body] of jsonBodies) {
+    const serialized = JSON.stringify(body);
+    if (serialized.includes('\0')) throw new GatewayError('INVALID_INPUT', 'CLI arguments cannot contain null bytes');
+    resolved.push(flag, serialized);
   }
   return resolved;
 }

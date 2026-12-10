@@ -72,11 +72,46 @@ export const sourceConfigSchema: z.ZodType<SourceConfig> = z.discriminatedUnion(
       argsTemplate: stringList,
       optionalArgs: z
         .array(
-          z.strictObject({
-            key: nonEmpty,
-            flag: nonEmpty,
-            mode: z.enum(['value', 'flag', 'repeat']).optional(),
-          }),
+          z
+            .strictObject({
+              key: nonEmpty,
+              flag: nonEmpty,
+              mode: z.enum(['value', 'flag', 'repeat', 'json_merge']).optional(),
+              jsonPath: z
+                .array(
+                  z
+                    .string()
+                    .min(1)
+                    .max(128)
+                    .refine(
+                      segment =>
+                        segment !== '__proto__' &&
+                        segment !== 'constructor' &&
+                        segment !== 'prototype' &&
+                        !segment.includes('\0'),
+                      'Invalid JSON path segment',
+                    ),
+                )
+                .min(1)
+                .max(16)
+                .optional(),
+            })
+            .superRefine((spec, ctx) => {
+              if (spec.mode === 'json_merge' && !spec.jsonPath?.length) {
+                ctx.addIssue({
+                  code: 'custom',
+                  path: ['jsonPath'],
+                  message: 'jsonPath is required when mode is json_merge',
+                });
+              }
+              if (spec.mode !== 'json_merge' && spec.jsonPath !== undefined) {
+                ctx.addIssue({
+                  code: 'custom',
+                  path: ['jsonPath'],
+                  message: 'jsonPath is only valid when mode is json_merge',
+                });
+              }
+            }),
         )
         .max(64)
         .optional(),

@@ -18,11 +18,46 @@ const capabilityKind = z.enum(['tool', 'prompt', 'resource', 'skill']);
 const executable = { command: id, cwd: optionalText, envAllowlist: strings.optional(), timeoutMs: z.int().positive().optional() };
 const tool = { toolName: id, description: text, inputSchema: record };
 
-const optionalArgSchema = z.strictObject({
-  key: id,
-  flag: id,
-  mode: z.enum(['value', 'flag', 'repeat']).optional(),
-});
+const optionalArgSchema = z
+  .strictObject({
+    key: id,
+    flag: id,
+    mode: z.enum(['value', 'flag', 'repeat', 'json_merge']).optional(),
+    jsonPath: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(128)
+          .refine(
+            segment =>
+              segment !== '__proto__' &&
+              segment !== 'constructor' &&
+              segment !== 'prototype' &&
+              !segment.includes('\0'),
+            'Invalid JSON path segment',
+          ),
+      )
+      .min(1)
+      .max(16)
+      .optional(),
+  })
+  .superRefine((spec, ctx) => {
+    if (spec.mode === 'json_merge' && !spec.jsonPath?.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['jsonPath'],
+        message: 'jsonPath is required when mode is json_merge',
+      });
+    }
+    if (spec.mode !== 'json_merge' && spec.jsonPath !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['jsonPath'],
+        message: 'jsonPath is only valid when mode is json_merge',
+      });
+    }
+  });
 
 export const sourceConfigSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('mcp_stdio'), ...executable, args: strings }),

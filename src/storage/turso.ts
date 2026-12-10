@@ -25,7 +25,13 @@ export class TursoStorageAdapter extends RecordStorage {
       for (const table of Object.keys(tables) as Table[]) {
         const columns = (tables[table] as string[]).map(field => `, "${field}" ${field === 'cursor' ? 'INTEGER' : 'TEXT'}`).join('');
         await database.exec(`CREATE TABLE IF NOT EXISTS ${table} (id TEXT PRIMARY KEY, payload TEXT NOT NULL${columns})`);
+        const existingColumns = new Set(
+          ((await database.all(`PRAGMA table_info(${table})`)) as Array<{ name: string }>).map(col => col.name),
+        );
         for (const field of tables[table]) {
+          if (!existingColumns.has(field)) {
+            await database.exec(`ALTER TABLE ${table} ADD COLUMN "${field}" ${field === 'cursor' ? 'INTEGER' : 'TEXT'}`);
+          }
           await database.exec(`CREATE INDEX IF NOT EXISTS ${table}_${field} ON ${table}("${field}")`);
         }
       }

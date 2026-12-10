@@ -116,7 +116,8 @@ export interface McpHttpSourceConfig {
 export interface CliOptionalArgSpec {
   key: string;
   flag: string;
-  mode?: 'value' | 'flag' | 'repeat';
+  mode?: 'value' | 'flag' | 'repeat' | 'json_merge';
+  jsonPath?: string[];
 }
 
 export interface CliWrapperSourceConfig {
